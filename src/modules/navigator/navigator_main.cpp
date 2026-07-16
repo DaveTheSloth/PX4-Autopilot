@@ -149,6 +149,41 @@ void Navigator::params_update()
 #endif // CONFIG_NAVIGATOR_ADSB
 }
 
+void Navigator::update_external_mission_replacement()
+{
+	register_ext_component_request_s request{};
+
+	if (_register_ext_component_request_sub.update(&request)
+	    && request.register_mode
+	    && request.enable_replace_internal_mode
+	    && request.replace_internal_mode == vehicle_status_s::NAVIGATION_STATE_AUTO_MISSION) {
+		_external_mission_request_id = request.request_id;
+	}
+
+	register_ext_component_reply_s reply{};
+
+	if (_register_ext_component_reply_sub.update(&reply)
+	    && _external_mission_request_id != 0
+	    && reply.request_id == _external_mission_request_id) {
+		if (reply.success && reply.mode_id >= 0) {
+			_external_mission_nav_state = static_cast<uint8_t>(reply.mode_id);
+			PX4_INFO("tracking external Mission replacement nav_state %u", _external_mission_nav_state);
+
+		} else {
+			_external_mission_nav_state = vehicle_status_s::NAVIGATION_STATE_MAX;
+		}
+
+		_external_mission_request_id = 0;
+	}
+
+	unregister_ext_component_s unregister_request{};
+
+	if (_unregister_ext_component_sub.update(&unregister_request)
+	    && unregister_request.mode_id == _external_mission_nav_state) {
+		_external_mission_nav_state = vehicle_status_s::NAVIGATION_STATE_MAX;
+	}
+}
+
 void Navigator::run()
 {
 
@@ -766,9 +801,14 @@ void Navigator::run()
 		geofence_breach_check();
 
 		/* Do stuff according to navigation state set by commander */
-		NavigatorMode *navigation_mode_new{nullptr};
+		update_external_mission_replacement();
 
-		switch (_vstatus.nav_state) {
+		NavigatorMode *navigation_mode_new{nullptr};
+		const uint8_t navigator_nav_state =
+			_vstatus.nav_state == _external_mission_nav_state ?
+			vehicle_status_s::NAVIGATION_STATE_AUTO_MISSION : _vstatus.nav_state;
+
+		switch (navigator_nav_state) {
 		case vehicle_status_s::NAVIGATION_STATE_AUTO_MISSION:
 			_pos_sp_triplet_published_invalid_once = false;
 

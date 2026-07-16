@@ -91,7 +91,15 @@ bool
 ControlAllocator::init()
 {
 	if (!_vehicle_torque_setpoint_sub.registerCallback()) {
-		PX4_ERR("callback registration failed");
+		PX4_ERR("torque callback registration failed");
+		return false;
+	}
+
+	// Direct-actuator modes stop the torque stream that normally wakes this
+	// work item. Wake on control-mode changes as well so a native fallback can
+	// capture the live direct motor command before enabling allocation.
+	if (!_vehicle_control_mode_sub.registerCallback()) {
+		PX4_ERR("control mode callback registration failed");
 		return false;
 	}
 
@@ -369,7 +377,20 @@ ControlAllocator::Run()
 		vehicle_control_mode_s vehicle_control_mode;
 
 		if (_vehicle_control_mode_sub.update(&vehicle_control_mode)) {
+			const bool allocation_was_enabled = _publish_controls;
 			_publish_controls = vehicle_control_mode.flag_control_allocation_enabled;
+
+			if (!allocation_was_enabled && _publish_controls && _armed) {
+				actuator_motors_s actuator_motors;
+
+				if (_actuator_motors_sub.copy(&actuator_motors)
+				    && seed_from_direct_actuator_setpoint(actuator_motors)) {
+					PX4_INFO("seeded native allocation from direct actuator output");
+
+				} else {
+					PX4_WARN("native allocation enabled without a fresh direct actuator seed");
+				}
+			}
 		}
 	}
 
@@ -591,6 +612,45 @@ ControlAllocator::update_effectiveness_matrix_if_needed(EffectivenessUpdateReaso
 		trims.timestamp = hrt_absolute_time();
 		_actuator_servos_trim_pub.publish(trims);
 	}
+}
+
+bool
+ControlAllocator::seed_from_direct_actuator_setpoint(const actuator_motors_s &actuator_motors)
+{
+	if (actuator_motors.timestamp == 0 || hrt_elapsed_time(&actuator_motors.timestamp) > 250_ms) {
+		return false;
+	}
+
+	ActuatorVector seeded_setpoint[ActuatorEffectiveness::MAX_NUM_MATRICES];
+
+	for (int matrix_index = 0; matrix_index < _num_control_allocation; ++matrix_index) {
+		seeded_setpoint[matrix_index] = _control_allocation[matrix_index]->getActuatorSetpoint();
+	}
+
+	int actuator_idx = 0;
+	int actuator_idx_matrix[ActuatorEffectiveness::MAX_NUM_MATRICES] {};
+
+	for (int motor_idx = 0;
+	     motor_idx < _num_actuators[0] && motor_idx < actuator_motors_s::NUM_CONTROLS;
+	     ++motor_idx) {
+		const float direct_setpoint = actuator_motors.control[motor_idx];
+		const int selected_matrix = _control_allocation_selection_indexes[actuator_idx];
+
+		if (!PX4_ISFINITE(direct_setpoint)
+		    || selected_matrix < 0 || selected_matrix >= _num_control_allocation) {
+			return false;
+		}
+
+		seeded_setpoint[selected_matrix](actuator_idx_matrix[selected_matrix]) = direct_setpoint;
+		++actuator_idx_matrix[selected_matrix];
+		++actuator_idx;
+	}
+
+	for (int matrix_index = 0; matrix_index < _num_control_allocation; ++matrix_index) {
+		_control_allocation[matrix_index]->setActuatorSetpoint(seeded_setpoint[matrix_index]);
+	}
+
+	return true;
 }
 
 void

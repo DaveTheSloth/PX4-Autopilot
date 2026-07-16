@@ -91,6 +91,7 @@ px4_add_romfs_files(
 
 	6011_gazebo-classic_typhoon_h480
 	6011_gazebo-classic_typhoon_h480.post
+	6012_gz_heavy_hex
 
 	8011_gz_omnicopter
 
