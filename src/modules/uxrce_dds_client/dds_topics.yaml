@@ -20,6 +20,17 @@ publications:
     type: px4_msgs::msg::BatteryStatus
     rate_limit: 1.
 
+  # Read-only handoff state for bumpless NMPC activation. The companion only
+  # captures actuator_motors while NMPC is inactive, so publishing the same
+  # uORB type that DDS can inject does not create an active-control loop.
+  - topic: /fmu/out/actuator_motors
+    type: px4_msgs::msg::ActuatorMotors
+    rate_limit: 50.
+
+  - topic: /fmu/out/hover_thrust_estimate
+    type: px4_msgs::msg::HoverThrustEstimate
+    rate_limit: 10.
+
   - topic: /fmu/out/collision_constraints
     type: px4_msgs::msg::CollisionConstraints
     rate_limit: 50.
